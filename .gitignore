@@ -20,5 +20,10 @@ dist/
 # Other
 *.DS_Store
 
+
 # PyTorch model checkpoints
 *.pt
+
+# Virtual environment directory
+venv/
+env/
