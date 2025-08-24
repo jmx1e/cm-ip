@@ -27,3 +27,8 @@ dist/
 # Virtual environment directory
 venv/
 env/
+
+# model/data directory
+data/
+lsun/
+models/
