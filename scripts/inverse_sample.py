@@ -86,7 +86,17 @@ def main():
 
     created = 0
     while created < args.num_samples:
-        batch, cond, _ = next(data)
+        batch_data = next(data)
+        
+        # Handle different loader return formats
+        if len(batch_data) == 3:
+            batch, cond, _ = batch_data
+        elif len(batch_data) == 2:
+            batch, cond = batch_data
+        else:
+            batch = batch_data[0]
+            cond = {}
+            
         batch = batch.to(dist_util.dev())
         model_kwargs = {k: v.to(dist_util.dev()) for k, v in cond.items()} if args.class_cond else {}
 

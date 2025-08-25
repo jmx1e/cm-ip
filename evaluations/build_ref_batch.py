@@ -51,15 +51,34 @@ def main():
     logger.log(f"Extracting features from {args.num_samples} samples...")
     
     with th.no_grad():
-        for batch, cond, _ in loader:
+        for batch_data in loader:
             if processed_samples >= args.num_samples:
                 break
+            
+            # Handle different loader return formats
+            if len(batch_data) == 3:
+                batch, cond, _ = batch_data
+            elif len(batch_data) == 2:
+                batch, cond = batch_data
+            else:
+                batch = batch_data[0]
+                cond = {}
                 
-            # Convert from [-1, 1] to [0, 1] for torch-fidelity
-            batch_tensor = (batch + 1.0) / 2.0
+            # Convert from [-1, 1] to [0, 255] uint8 for torch-fidelity
+            # torch-fidelity expects NCHW uint8 tensors with values [0, 255]
+            batch_tensor = ((batch + 1.0) * 127.5).clamp(0, 255).to(th.uint8)
             batch_tensor = batch_tensor.to(device)
             
-            features = extractor(batch_tensor)['2048']
+            # Handle both tuple and dict return formats from extractor
+            features_output = extractor(batch_tensor)
+            if isinstance(features_output, dict):
+                features = features_output['2048']
+            elif isinstance(features_output, tuple):
+                # Usually the first element is the 2048-dim features
+                features = features_output[0]
+            else:
+                features = features_output
+                
             features_list.append(features.cpu().numpy())
             
             processed_samples += batch.shape[0]
