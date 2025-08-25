@@ -784,7 +784,7 @@ def iterative_inpainting(
     from PIL import Image, ImageDraw, ImageFont
 
     image_size = x.shape[-1]
-    batch_size = x.shape[0]  # Get actual batch size
+    batch_size = x.shape[0]
 
     # create a blank image with a white background
     img = Image.new("RGB", (image_size, image_size), color="white")
@@ -794,7 +794,7 @@ def iterative_inpainting(
 
     # Try to load a font, fall back to default if not available
     font = None
-    font_size = 250
+    font_size = min(250, image_size // 2)  # Scale font size with image size
     
     # List of common font paths to try
     font_paths = [
@@ -810,7 +810,6 @@ def iterative_inpainting(
     for font_path in font_paths:
         try:
             font = ImageFont.truetype(font_path, font_size)
-            print(f"Using font: {font_path}")
             font_found = True
             break
         except (OSError, IOError):
@@ -820,36 +819,33 @@ def iterative_inpainting(
     if not font_found:
         try:
             font = ImageFont.load_default()
-            print("Warning: No TrueType fonts found, using default PIL font")
         except:
-            # If even default font fails, create a minimal fallback
             font = None
-            print("Warning: No fonts available, using rectangle fallback for inpainting mask")
 
     # draw the letter "S" in black
     if font is not None:
         draw.text((50, 0), "S", font=font, fill=(0, 0, 0))
     else:
         # Fallback: draw a simple rectangle if no font is available
-        print("Drawing rectangle fallback for inpainting mask")
         draw.rectangle([(50, 50), (200, 200)], fill=(0, 0, 0))
 
-    # convert the image to a numpy array
-    img_np = np.array(img)
-    img_np = img_np.transpose(2, 0, 1)
-    img_th = th.from_numpy(img_np).to(dist_util.dev())
-
-    # Create mask with correct batch size
-    mask = th.zeros_like(x)
+    # convert the image to a numpy array and then to tensor
+    img_np = np.array(img)  # Shape: (H, W, 3)
+    img_th = th.from_numpy(img_np).to(dist_util.dev()).float()  # Shape: (H, W, 3)
     
-    # Apply mask pattern - alternate between different mask patterns for each batch item
-    for b in range(batch_size):
-        if b % 2 == 0:
-            mask[b, :, img_th > 0.5] = 1.0
-        else:
-            mask[b, :, img_th < 0.5] = 1.0
+    # Convert to proper format: (3, H, W) and normalize to [0, 1]
+    img_th = img_th.permute(2, 0, 1) / 255.0  # Shape: (3, H, W), values [0, 1]
+
+    # Create binary mask: areas where the image is NOT white (i.e., where we drew the "S")
+    # White pixels have value 1.0 in all channels, so we check if any channel is < 1.0
+    mask_2d = (img_th < 1.0).any(dim=0)  # Shape: (H, W), True where we want to inpaint
+    
+    # Expand mask to match batch and channel dimensions
+    mask = mask_2d.unsqueeze(0).unsqueeze(0).expand(batch_size, 3, -1, -1).float()  # Shape: (B, 3, H, W)
 
     def replacement(x0, x1):
+        # x0: original image, x1: generated/denoised image
+        # We want to keep x0 in the masked regions and x1 elsewhere
         x_mix = x0 * mask + x1 * (1 - mask)
         return x_mix
 
