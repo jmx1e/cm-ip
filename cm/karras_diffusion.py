@@ -784,6 +784,7 @@ def iterative_inpainting(
     from PIL import Image, ImageDraw, ImageFont
 
     image_size = x.shape[-1]
+    batch_size = x.shape[0]  # Get actual batch size
 
     # create a blank image with a white background
     img = Image.new("RGB", (image_size, image_size), color="white")
@@ -791,23 +792,62 @@ def iterative_inpainting(
     # get a drawing context for the image
     draw = ImageDraw.Draw(img)
 
-    # load a font
-    font = ImageFont.truetype("arial.ttf", 250)
+    # Try to load a font, fall back to default if not available
+    font = None
+    font_size = 250
+    
+    # List of common font paths to try
+    font_paths = [
+        "arial.ttf",  # Windows
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Linux (Ubuntu/Debian)
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",  # Linux (Arch/CentOS)
+        "/System/Library/Fonts/Arial.ttf",  # macOS
+        "/System/Library/Fonts/Helvetica.ttc",  # macOS alternative
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",  # Linux alternative
+    ]
+    
+    font_found = False
+    for font_path in font_paths:
+        try:
+            font = ImageFont.truetype(font_path, font_size)
+            print(f"Using font: {font_path}")
+            font_found = True
+            break
+        except (OSError, IOError):
+            continue
+    
+    # If no TrueType font found, use default font
+    if not font_found:
+        try:
+            font = ImageFont.load_default()
+            print("Warning: No TrueType fonts found, using default PIL font")
+        except:
+            # If even default font fails, create a minimal fallback
+            font = None
+            print("Warning: No fonts available, using rectangle fallback for inpainting mask")
 
-    # draw the letter "C" in black
-    draw.text((50, 0), "S", font=font, fill=(0, 0, 0))
+    # draw the letter "S" in black
+    if font is not None:
+        draw.text((50, 0), "S", font=font, fill=(0, 0, 0))
+    else:
+        # Fallback: draw a simple rectangle if no font is available
+        print("Drawing rectangle fallback for inpainting mask")
+        draw.rectangle([(50, 50), (200, 200)], fill=(0, 0, 0))
 
     # convert the image to a numpy array
     img_np = np.array(img)
     img_np = img_np.transpose(2, 0, 1)
     img_th = th.from_numpy(img_np).to(dist_util.dev())
 
-    mask = th.zeros(*x.shape, device=dist_util.dev())
-    mask = mask.reshape(-1, 7, 3, image_size, image_size)
-
-    mask[::2, :, img_th > 0.5] = 1.0
-    mask[1::2, :, img_th < 0.5] = 1.0
-    mask = mask.reshape(-1, 3, image_size, image_size)
+    # Create mask with correct batch size
+    mask = th.zeros_like(x)
+    
+    # Apply mask pattern - alternate between different mask patterns for each batch item
+    for b in range(batch_size):
+        if b % 2 == 0:
+            mask[b, :, img_th > 0.5] = 1.0
+        else:
+            mask[b, :, img_th < 0.5] = 1.0
 
     def replacement(x0, x1):
         x_mix = x0 * mask + x1 * (1 - mask)
