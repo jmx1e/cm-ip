@@ -14,7 +14,8 @@ Outputs:
     - Appends results to a CSV file (--out_csv).
 
 Usage:
-    python evaluations/eval_fid.py --samples_npz samples/imagenet64/inpainting_samples_*.npz --ref_batch ref_batches/imagenet64_val.npz --batch_size 512 --out_csv metrics/fid_imagenet64.csv --tag imagenet64_ct
+    # Task-agnostic: pass any "<task>_samples_*.npz" written by scripts/inverse_sample.py
+    python evaluations/eval_fid.py --samples_npz samples/imagenet64/*_samples_*.npz --ref_batch ref_batches/imagenet64_val.npz --batch_size 512 --out_csv metrics/fid_imagenet64.csv --tag imagenet64_ct
 """
 
 import argparse

@@ -16,7 +16,11 @@ from cm.script_util import (
     args_to_dict,
 )
 from cm.random_util import get_generator
-from cm.karras_diffusion import iterative_inpainting
+from cm.karras_diffusion import (
+    iterative_inpainting,
+    iterative_colorization,
+    iterative_superres,
+)
 
 
 def main():
@@ -24,6 +28,18 @@ def main():
 
     dist_util.setup_dist()
     logger.configure()
+    # Select inverse solver by task.
+    solvers = {
+        "inpainting": iterative_inpainting,
+        "colorization": iterative_colorization,
+        "superres": iterative_superres,
+    }
+    if args.inverse_task not in solvers:
+        raise ValueError(
+            f"Unknown --inverse_task '{args.inverse_task}'. "
+            f"Choose from {list(solvers.keys())}"
+        )
+    solver = solvers[args.inverse_task]
 
     # Decide whether to use boundary-condition scaling in the denoiser.
     distillation = "consistency" in args.training_mode
@@ -56,7 +72,7 @@ def main():
     else:
         ts = tuple(range(args.steps))
 
-    logger.log("sampling (inpainting)...")
+    logger.log(f"sampling ({args.inverse_task})...")
     all_images = []
     all_gts = []
     all_labels = []
@@ -84,8 +100,8 @@ def main():
         # Initial noisy latents shaped like the conditioning images.
         x_T = generator.randn_like(batch) * args.sigma_max
 
-        # Run iterative inpainting (returns final x and possibly the composite images)
-        sample, _ = iterative_inpainting(
+        # Run the selected inverse solver (returns final x and possibly composites)
+        sample, _ = solver(
             distiller,
             images=batch,
             x=x_T,
@@ -124,7 +140,9 @@ def main():
     if dist.get_rank() == 0:
         os.makedirs(args.out_dir, exist_ok=True)
         shape_str = "x".join([str(x) for x in arr.shape])
-        out_path = args.out_npz or os.path.join(args.out_dir, f"inpainting_samples_{shape_str}.npz")
+        # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
+        default_name = f"{args.inverse_task}_samples_{shape_str}.npz"
+        out_path = args.out_npz or os.path.join(args.out_dir, default_name)
         logger.log(f"saving samples to {out_path}")
         if args.class_cond:
             np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
@@ -132,7 +150,7 @@ def main():
             np.savez(out_path, arr_0=arr, gt=gt_arr)
 
     dist.barrier()
-    logger.log("inpainting complete")
+    logger.log(f"{args.inverse_task} complete")
 
 
 def create_argparser():
@@ -149,6 +167,8 @@ def create_argparser():
         out_npz="",
         seed=42,
         ts="",  # e.g., "0,22,39"
+        # Select inverse task: inpainting, colorization, superres
+        inverse_task="inpainting",
     )
     defaults.update(model_and_diffusion_defaults())
     parser = argparse.ArgumentParser()

@@ -6,7 +6,7 @@ Function:
     - Uses the lpips package for feature extraction.
 
 Inputs:
-    - --samples_npz: Path(s) to .npz files containing generated samples and ground truth pairs.
+    - --samples_npz: Path(s) to .npz files containing generated samples (arr_0) and ground truth pairs (gt).
     - --lpips_net: LPIPS backbone network (e.g., vgg).
     - Additional options: --batch_size, --out_csv, --tag, etc.
 
@@ -15,7 +15,8 @@ Outputs:
     - Optionally writes results to a CSV file (--out_csv).
 
 Usage:
-    python evaluations/eval_lpips.py --samples_npz samples/imagenet64/inpainting_samples_*.npz --batch_size 256 --lpips_net vgg --out_csv metrics/lpips_imagenet64.csv --tag imagenet64_ct
+    # Task-agnostic: pass any "<task>_samples_*.npz" written by scripts/inverse_sample.py
+    python evaluations/eval_lpips.py --samples_npz samples/imagenet64/*_samples_*.npz --batch_size 256 --lpips_net vgg --out_csv metrics/lpips_imagenet64.csv --tag imagenet64_ct
 """
 
 import argparse
