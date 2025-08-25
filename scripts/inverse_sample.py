@@ -17,7 +17,6 @@ from cm.script_util import (
 )
 from cm.random_util import get_generator
 from cm.karras_diffusion import iterative_inpainting
-from evaluations.th_evaluator import FIDAndIS
 
 
 def main():
@@ -57,15 +56,10 @@ def main():
     else:
         ts = tuple(range(args.steps))
 
-    logger.log("initializing metrics...")
-    fid_is = FIDAndIS()
-    fid_is.set_ref_batch(args.ref_batch)
-    ref_fid_stats, _, _ = fid_is.get_ref_batch(args.ref_batch)
-
     logger.log("sampling (inpainting)...")
     all_images = []
+    all_gts = []
     all_labels = []
-    all_preds = []
 
     generator = get_generator(args.generator, args.num_samples, args.seed)
 
@@ -103,17 +97,14 @@ def main():
             generator=generator,
         )
 
-        # Collect activations for metrics before uint8 conversion.
-        pred, _, _, _, _ = fid_is.get_preds(sample)
-
-        # Saveable uint8 samples.
-        sample_u8 = ((sample + 1) * 127.5).clamp(0, 255).to(th.uint8)
-        sample_u8 = sample_u8.permute(0, 2, 3, 1).contiguous()
+        # Saveable uint8 samples and GT in NHWC.
+        sample_u8 = ((sample + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
+        gt_u8 = ((batch + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
 
         gathered_samples = _gather_tensor(sample_u8)
-        gathered_preds = _gather_tensor(pred)
+        gathered_gts = _gather_tensor(gt_u8)
         all_images.extend([g.cpu().numpy() for g in gathered_samples])
-        all_preds.extend([g.cpu().numpy() for g in gathered_preds])
+        all_gts.extend([g.cpu().numpy() for g in gathered_gts])
 
         if args.class_cond and "y" in model_kwargs:
             labels = model_kwargs["y"]
@@ -125,31 +116,20 @@ def main():
 
     # Stack and slice to requested count.
     arr = np.concatenate(all_images, axis=0)[: args.num_samples]
-    preds = np.concatenate(all_preds, axis=0)[: args.num_samples]
+    gt_arr = np.concatenate(all_gts, axis=0)[: args.num_samples]
     if args.class_cond:
         label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
 
-    # Save samples.
+    # Save samples and GT as .npz (decoupled from evaluation).
     if dist.get_rank() == 0:
+        os.makedirs(args.out_dir, exist_ok=True)
         shape_str = "x".join([str(x) for x in arr.shape])
-        out_path = os.path.join(logger.get_dir(), f"inpainting_samples_{shape_str}.npz")
+        out_path = args.out_npz or os.path.join(args.out_dir, f"inpainting_samples_{shape_str}.npz")
         logger.log(f"saving samples to {out_path}")
         if args.class_cond:
-            np.savez(out_path, arr, label_arr)
+            np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
         else:
-            np.savez(out_path, arr)
-
-        # Compute metrics (FID, IS) and save.
-        logger.log("computing metrics (FID, IS)...")
-        fid_stats = fid_is.get_statistics(preds, -1)
-        fid = ref_fid_stats.frechet_distance(fid_stats)
-        IS = fid_is.get_inception_score(preds)
-
-        metrics = {"FID": float(fid), "IS": float(IS)}
-        metrics_path = os.path.join(logger.get_dir(), "metrics_inpainting.json")
-        with open(metrics_path, "w") as f:
-            json.dump(metrics, f, indent=2)
-        logger.log(f"metrics saved to {metrics_path}: {metrics}")
+            np.savez(out_path, arr_0=arr, gt=gt_arr)
 
     dist.barrier()
     logger.log("inpainting complete")
@@ -164,9 +144,11 @@ def create_argparser():
         batch_size=16,
         steps=40,
         model_path="",
+        data_dir="",
+        out_dir="samples",
+        out_npz="",
         seed=42,
         ts="",  # e.g., "0,22,39"
-        ref_batch="",  # path to reference stats npz (mu/sigma/...); required for metrics
     )
     defaults.update(model_and_diffusion_defaults())
     parser = argparse.ArgumentParser()

@@ -1,3 +1,22 @@
+"""
+Standalone TensorFlow-based evaluator for generative models.
+
+Function:
+    - Computes FID, sFID, Inception Score, Precision, and Recall between two batches of images or activations.
+    - Uses TensorFlow InceptionV3 for feature extraction and metrics.
+
+Inputs:
+    - ref_batch: Path to reference .npz file (validation set or real images).
+    - sample_batch: Path to sample .npz file (generated images).
+
+Outputs:
+    - Prints FID, sFID, Inception Score, Precision, and Recall to stdout.
+    - No file outputs; all results are printed.
+
+Usage:
+    python evaluations/evaluator.py ref_batches/imagenet64_val.npz samples/imagenet64/inpainting_samples_0.npz
+"""
+
 import argparse
 import io
 import os

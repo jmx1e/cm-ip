@@ -1,4 +1,9 @@
-tensorflow-gpu>=2.0
-scipy
-requests
-tqdm
+# uncomment if running evaluator.py
+# tensorflow-gpu>=2.0
+# requests
+
+# these are already in setup.py
+# scipy
+# tqdm
+
+lpips
