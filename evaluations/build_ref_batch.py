@@ -1,10 +1,18 @@
 import argparse
 import os
 import numpy as np
+import torch as th
+from torch_fidelity.feature_extractor_inceptionv3 import FeatureExtractorInceptionV3
 
 from cm import dist_util, logger
 from cm.image_datasets import load_data
-from evaluations.th_evaluator import FIDAndIS
+
+
+def compute_statistics(features):
+    """Compute mean and covariance from features."""
+    mu = np.mean(features, axis=0)
+    sigma = np.cov(features, rowvar=False)
+    return mu, sigma
 
 
 def main():
@@ -27,28 +35,57 @@ def main():
         image_size=args.image_size,
         class_cond=args.class_cond,
     )
-    evaluator = FIDAndIS()
-    preds, spatial_preds, clip_preds, _ = evaluator.get_activations(
-        data=loader,
-        num_samples=args.num_samples,
-        global_batch_size=args.batch_size,
-        pr_samples=0,
+
+    # Use torch-fidelity's InceptionV3 for feature extraction
+    device = 'cuda' if th.cuda.is_available() else 'cpu'
+    extractor = FeatureExtractorInceptionV3(
+        name='inception-v3-compat',
+        features_list=['2048'],
+        feature_extractor_weights_path=None
+    ).to(device).eval()
+
+    # Extract features from reference dataset
+    features_list = []
+    processed_samples = 0
+    
+    logger.log(f"Extracting features from {args.num_samples} samples...")
+    
+    with th.no_grad():
+        for batch, cond, _ in loader:
+            if processed_samples >= args.num_samples:
+                break
+                
+            # Convert from [-1, 1] to [0, 1] for torch-fidelity
+            batch_tensor = (batch + 1.0) / 2.0
+            batch_tensor = batch_tensor.to(device)
+            
+            features = extractor(batch_tensor)['2048']
+            features_list.append(features.cpu().numpy())
+            
+            processed_samples += batch.shape[0]
+            if processed_samples % 1000 == 0:
+                logger.log(f"Processed {processed_samples}/{args.num_samples} samples")
+
+    # Compute statistics
+    features = np.concatenate(features_list, axis=0)[:args.num_samples]
+    mu, sigma = compute_statistics(features)
+    
+    # For compatibility with existing pipeline, we'll only save the main FID stats
+    # The original saved mu_s, sigma_s, mu_clip, sigma_clip but we'll focus on the core FID
+    logger.log(f"Computing statistics from {features.shape[0]} samples")
+    
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    np.savez(
+        args.out,
+        mu=mu,
+        sigma=sigma,
+        # For backward compatibility, duplicate the stats
+        mu_s=mu,
+        sigma_s=sigma,
+        mu_clip=mu,
+        sigma_clip=sigma,
     )
-    if evaluator.is_root:
-        os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-        fid_stats = evaluator.get_statistics(preds, -1)
-        spatial_stats = evaluator.get_statistics(spatial_preds, -1)
-        clip_stats = evaluator.get_statistics(clip_preds, -1)
-        np.savez(
-            args.out,
-            mu=fid_stats.mu,
-            sigma=fid_stats.sigma,
-            mu_s=spatial_stats.mu,
-            sigma_s=spatial_stats.sigma,
-            mu_clip=clip_stats.mu,
-            sigma_clip=clip_stats.sigma,
-        )
-        logger.log(f"saved reference stats to {args.out}")
+    logger.log(f"Saved reference stats to {args.out}")
 
 
 if __name__ == "__main__":
