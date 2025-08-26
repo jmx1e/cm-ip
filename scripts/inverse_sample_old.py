@@ -1,0 +1,190 @@
+import argparse
+import os
+import json
+
+import numpy as np
+import torch as th
+import torch.distributed as dist
+
+from cm import dist_util, logger
+from cm.image_datasets import load_data  # image loader for conditioning images
+from cm.script_util import (
+    NUM_CLASSES,
+    model_and_diffusion_defaults,
+    create_model_and_diffusion,
+    add_dict_to_argparser,
+    args_to_dict,
+)
+from cm.random_util import get_generator
+from cm.karras_diffusion import (
+    iterative_inpainting,
+    iterative_colorization,
+    iterative_superres,
+)
+
+
+def main():
+    args = create_argparser().parse_args()
+
+    dist_util.setup_dist()
+    logger.configure()
+    # Select inverse solver by task.
+    solvers = {
+        "inpainting": iterative_inpainting,
+        "colorization": iterative_colorization,
+        "superres": iterative_superres,
+    }
+    if args.inverse_task not in solvers:
+        raise ValueError(
+            f"Unknown --inverse_task '{args.inverse_task}'. "
+            f"Choose from {list(solvers.keys())}"
+        )
+    solver = solvers[args.inverse_task]
+
+    # Decide whether to use boundary-condition scaling in the denoiser.
+    distillation = "consistency" in args.training_mode
+
+    logger.log("creating model and diffusion...")
+    model, diffusion = create_model_and_diffusion(
+        **args_to_dict(args, model_and_diffusion_defaults().keys()),
+        distillation=distillation,
+    )
+    model.load_state_dict(
+        dist_util.load_state_dict(args.model_path, map_location="cpu")
+    )
+    model.to(dist_util.dev())
+    if args.use_fp16:
+        model.convert_to_fp16()
+    model.eval()
+
+    logger.log("creating data loader...")
+    batch_size = args.batch_size
+    data = load_data(
+        data_dir=args.data_dir,
+        batch_size=batch_size,
+        image_size=args.image_size,
+        class_cond=args.class_cond,
+    )
+
+    # Timesteps list for the iterative sampler.
+    if len(args.ts) > 0:
+        ts = tuple(int(x) for x in args.ts.split(","))
+    else:
+        ts = tuple(range(args.steps))
+
+    logger.log(f"sampling ({args.inverse_task})...")
+    all_images = []
+    all_gts = []
+    all_labels = []
+
+    generator = get_generator(args.generator, args.num_samples, args.seed)
+
+    def _gather_tensor(t):
+        gathered = [th.zeros_like(t) for _ in range(dist.get_world_size())]
+        dist.all_gather(gathered, t)  # gather not supported with NCCL
+        return gathered
+
+    created = 0
+    while created < args.num_samples:
+        batch_data = next(data)
+        
+        # Handle different loader return formats
+        if len(batch_data) == 3:
+            batch, cond, _ = batch_data
+        elif len(batch_data) == 2:
+            batch, cond = batch_data
+        else:
+            batch = batch_data[0]
+            cond = {}
+            
+        batch = batch.to(dist_util.dev())
+        model_kwargs = {k: v.to(dist_util.dev()) for k, v in cond.items()} if args.class_cond else {}
+
+        # Distiller returns predicted x0 at noise level sigma
+        def distiller(x_t, sigma):
+            _, denoised = diffusion.denoise(model, x_t, sigma, **model_kwargs)
+            if args.clip_denoised:
+                denoised = denoised.clamp(-1, 1)
+            return denoised
+
+        # Initial noisy latents shaped like the conditioning images.
+        x_T = generator.randn_like(batch) * args.sigma_max
+
+        # Run the selected inverse solver (returns final x and possibly composites)
+        sample, _ = solver(
+            distiller,
+            images=batch,
+            x=x_T,
+            ts=ts,
+            t_min=args.sigma_min,
+            t_max=args.sigma_max,
+            rho=diffusion.rho,
+            steps=args.steps,
+            generator=generator,
+        )
+
+        # Saveable uint8 samples and GT in NHWC.
+        sample_u8 = ((sample + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
+        gt_u8 = ((batch + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
+
+        gathered_samples = _gather_tensor(sample_u8)
+        gathered_gts = _gather_tensor(gt_u8)
+        all_images.extend([g.cpu().numpy() for g in gathered_samples])
+        all_gts.extend([g.cpu().numpy() for g in gathered_gts])
+
+        if args.class_cond and "y" in model_kwargs:
+            labels = model_kwargs["y"]
+            gathered_labels = _gather_tensor(labels)
+            all_labels.extend([g.cpu().numpy() for g in gathered_labels])
+
+        created = len(all_images) * batch_size
+        logger.log(f"created {min(created, args.num_samples)} samples")
+
+    # Stack and slice to requested count.
+    arr = np.concatenate(all_images, axis=0)[: args.num_samples]
+    gt_arr = np.concatenate(all_gts, axis=0)[: args.num_samples]
+    if args.class_cond:
+        label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
+
+    # Save samples and GT as .npz (decoupled from evaluation).
+    if dist.get_rank() == 0:
+        os.makedirs(args.out_dir, exist_ok=True)
+        shape_str = "x".join([str(x) for x in arr.shape])
+        # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
+        default_name = f"{args.inverse_task}_samples_{shape_str}.npz"
+        out_path = args.out_npz or os.path.join(args.out_dir, default_name)
+        logger.log(f"saving samples to {out_path}")
+        if args.class_cond:
+            np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
+        else:
+            np.savez(out_path, arr_0=arr, gt=gt_arr)
+
+    dist.barrier()
+    logger.log(f"{args.inverse_task} complete")
+
+
+def create_argparser():
+    defaults = dict(
+        training_mode="consistency_distillation",  # or "edm", "consistency_training"
+        generator="determ",
+        clip_denoised=True,
+        num_samples=10000,
+        batch_size=16,
+        steps=40,
+        model_path="",
+        data_dir="",
+        out_dir="samples",
+        out_npz="",
+        seed=42,
+        ts="",  # e.g., "0,22,39"
+        # Select inverse task: inpainting, colorization, superres
+        inverse_task="inpainting",
+    )
+    defaults.update(model_and_diffusion_defaults())
+    parser = argparse.ArgumentParser()
+    add_dict_to_argparser(parser, defaults)
+    return parser
+
+
+if __name__ == "__main__":
+    main()

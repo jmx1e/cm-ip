@@ -4,7 +4,6 @@ import json
 
 import numpy as np
 import torch as th
-import torch.distributed as dist
 
 from cm import dist_util, logger
 from cm.image_datasets import load_data  # image loader for conditioning images
@@ -79,11 +78,6 @@ def main():
 
     generator = get_generator(args.generator, args.num_samples, args.seed)
 
-    def _gather_tensor(t):
-        gathered = [th.zeros_like(t) for _ in range(dist.get_world_size())]
-        dist.all_gather(gathered, t)  # gather not supported with NCCL
-        return gathered
-
     created = 0
     while created < args.num_samples:
         batch_data = next(data)
@@ -127,15 +121,13 @@ def main():
         sample_u8 = ((sample + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
         gt_u8 = ((batch + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
 
-        gathered_samples = _gather_tensor(sample_u8)
-        gathered_gts = _gather_tensor(gt_u8)
-        all_images.extend([g.cpu().numpy() for g in gathered_samples])
-        all_gts.extend([g.cpu().numpy() for g in gathered_gts])
+        # Remove distributed gathering - just use tensors directly
+        all_images.append(sample_u8.cpu().numpy())
+        all_gts.append(gt_u8.cpu().numpy())
 
         if args.class_cond and "y" in model_kwargs:
             labels = model_kwargs["y"]
-            gathered_labels = _gather_tensor(labels)
-            all_labels.extend([g.cpu().numpy() for g in gathered_labels])
+            all_labels.append(labels.cpu().numpy())
 
         created = len(all_images) * batch_size
         logger.log(f"created {min(created, args.num_samples)} samples")
@@ -147,19 +139,17 @@ def main():
         label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
 
     # Save samples and GT as .npz (decoupled from evaluation).
-    if dist.get_rank() == 0:
-        os.makedirs(args.out_dir, exist_ok=True)
-        shape_str = "x".join([str(x) for x in arr.shape])
-        # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
-        default_name = f"{args.inverse_task}_samples_{shape_str}.npz"
-        out_path = args.out_npz or os.path.join(args.out_dir, default_name)
-        logger.log(f"saving samples to {out_path}")
-        if args.class_cond:
-            np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
-        else:
-            np.savez(out_path, arr_0=arr, gt=gt_arr)
+    os.makedirs(args.out_dir, exist_ok=True)
+    shape_str = "x".join([str(x) for x in arr.shape])
+    # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
+    default_name = f"{args.inverse_task}_samples_{shape_str}.npz"
+    out_path = args.out_npz or os.path.join(args.out_dir, default_name)
+    logger.log(f"saving samples to {out_path}")
+    if args.class_cond:
+        np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
+    else:
+        np.savez(out_path, arr_0=arr, gt=gt_arr)
 
-    dist.barrier()
     logger.log(f"{args.inverse_task} complete")
 
 

@@ -3,7 +3,6 @@ import random
 
 from PIL import Image
 import blobfile as bf
-from mpi4py import MPI
 import numpy as np
 from torch.utils.data import DataLoader, Dataset
 
@@ -30,7 +29,7 @@ def load_data(
     :param batch_size: the batch size of each returned pair.
     :param image_size: the size to which images are resized.
     :param class_cond: if True, include a "y" key in returned dicts for class
-                       label. If classes are not available and this is true, an
+                       labels. If classes are not available and this is true, an
                        exception will be raised.
     :param deterministic: if True, yield results in a deterministic order.
     :param random_crop: if True, randomly crop the images for augmentation.
@@ -50,8 +49,8 @@ def load_data(
         image_size,
         all_files,
         classes=classes,
-        shard=MPI.COMM_WORLD.Get_rank(),
-        num_shards=MPI.COMM_WORLD.Get_size(),
+        shard=0,  # No sharding for single process
+        num_shards=1,  # Single process
         random_crop=random_crop,
         random_flip=random_flip,
     )
