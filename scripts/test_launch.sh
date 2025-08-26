@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Parallelism (override with: NPROC=2 ./scripts/test_launch.sh)
-NPROC="${NPROC:-2}"
+NPROC="${NPROC:-8}"
 
 # Output roots
 OUT_ROOT="outputs"
