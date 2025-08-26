@@ -28,8 +28,9 @@ dist/
 venv/
 env/
 
-# model/data/output directory
+# model/data/output/log directory
 data/
 lsun/
 models/
 outputs/
+tmp/
