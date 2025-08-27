@@ -111,20 +111,20 @@ def pick_first(entry_list):
     return entry_list[0] if entry_list else None
 
 def draw_title_and_headers(canvas, draw, W, H, cols, col_w, col_h, gaps_x, top_title, headers):
-    # Fonts
+    # Fonts (larger sizes)
     try:
-        font_title = ImageFont.truetype("DejaVuSans.ttf", size=22)
-        font_hdr = ImageFont.truetype("DejaVuSans.ttf", size=16)
+        font_title = ImageFont.truetype("DejaVuSans.ttf", size=36)  # was 22
+        font_hdr = ImageFont.truetype("DejaVuSans.ttf", size=24)    # was 16
     except Exception:
         font_title = ImageFont.load_default()
         font_hdr = ImageFont.load_default()
 
     # Title centered at the top
     title_w, title_h = draw.textsize(top_title, font=font_title)
-    draw.text(((W - title_w) // 2, 6), top_title, fill=(0, 0, 0), font=font_title)
+    draw.text(((W - title_w) // 2, 10), top_title, fill=(0, 0, 0), font=font_title)
 
-    # Column headers (horizontal, transparent background not needed here)
-    y_base = 6 + title_h + 8  # below title
+    # Column headers (horizontal)
+    y_base = 10 + title_h + 12  # below title
     x = gaps_x[0]
     for j in range(cols):
         text = headers[j]
@@ -140,7 +140,7 @@ def draw_title_and_headers(canvas, draw, W, H, cols, col_w, col_h, gaps_x, top_t
             x += col_w + gaps_x[j + 1]
 
     # return top offset (title+headers area)
-    return y_base + text_h + 10
+    return y_base + text_h + 16  # extra padding
 
 def main():
     ap = argparse.ArgumentParser()
