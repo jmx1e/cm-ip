@@ -16,8 +16,8 @@ python scripts/inverse_sample.py \
   --data_dir data/lsun_val \
   --model_path models/cd_bedroom256_lpips.pt \
   --inverse_task inpainting \
-  --batch_size 8 \
-  --num_samples 32 \
+  --batch_size 32 \
+  --num_samples 300 \
   --steps 40 \
   --ts "0,13,26,39" \
   --seed 123
@@ -26,6 +26,7 @@ python scripts/inverse_sample.py \
 import argparse
 import os
 import json
+import time  # added
 
 import numpy as np
 import torch as th
@@ -118,6 +119,10 @@ def main():
     # Buffers
     all_images, all_gts, all_meas, all_labels = [], [], [], []
 
+    # Timing accumulators (exclude model/data loader setup)
+    total_sample_time = 0.0
+    total_sample_count = 0
+
     created = 0
     while created < args.num_samples:
         batch_data = next(data)
@@ -145,6 +150,7 @@ def main():
         x_T = generator.randn_like(batch) * args.sigma_max
 
         # Run the selected inverse solver. Try to get measurement from solver; fall back if missing.
+        t0 = time.perf_counter()
         out = solver(
             distiller,
             images=batch,
@@ -156,6 +162,9 @@ def main():
             steps=args.steps,
             generator=generator,
         )
+        t1 = time.perf_counter()
+        total_sample_time += (t1 - t0)
+        total_sample_count += int(batch.shape[0])
         if isinstance(out, (tuple, list)):
             sample = out[0]
             meas = out[1] if len(out) > 1 else None
@@ -209,15 +218,34 @@ def main():
     if args.class_cond:
         label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
 
+    # Final timing
+    avg_time_per_sample = float(total_sample_time) / max(int(total_sample_count), 1)
+    logger.log(f"total sampling time (sec): {total_sample_time:.6f}  |  avg per-sample (sec): {avg_time_per_sample:.6f}")
+
     # Save samples, GT, and measurements as .npz (decoupled from evaluation).
     # Filename is normalized to: "samples_<NxHxWxC>.npz"
     shape_str = "x".join([str(x) for x in arr.shape])
     out_path = os.path.join(std_out_dir, f"samples_{shape_str}.npz")
     logger.log(f"saving samples to {out_path}")
     if args.class_cond:
-        np.savez(out_path, arr_0=arr, gt=gt_arr, meas=meas_arr, labels=label_arr)
+        np.savez(
+            out_path,
+            arr_0=arr,
+            gt=gt_arr,
+            meas=meas_arr,
+            labels=label_arr,
+            time_total_sec=np.array(total_sample_time, dtype=np.float64),
+            time_per_sample_sec=np.array(avg_time_per_sample, dtype=np.float64),
+        )
     else:
-        np.savez(out_path, arr_0=arr, gt=gt_arr, meas=meas_arr)
+        np.savez(
+            out_path,
+            arr_0=arr,
+            gt=gt_arr,
+            meas=meas_arr,
+            time_total_sec=np.array(total_sample_time, dtype=np.float64),
+            time_per_sample_sec=np.array(avg_time_per_sample, dtype=np.float64),
+        )
 
     logger.log(f"{args.inverse_task} complete")
 
