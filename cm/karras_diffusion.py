@@ -794,22 +794,27 @@ def iterative_inpainting(
 
     # Try to load a font, fall back to default if not available
     font = None
-    font_size = min(250, image_size // 2)  # Scale font size with image size
+    # Start large; we'll fit it to the canvas below
+    base_font_size = int(image_size * 0.9)
     
-    # List of common font paths to try
+    # List of common font paths to try (prefer lighter/regular weights first)
     font_paths = [
-        "arial.ttf",  # Windows
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",  # Linux (Ubuntu/Debian)
-        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",  # Linux (Arch/CentOS)
-        "/System/Library/Fonts/Arial.ttf",  # macOS
-        "/System/Library/Fonts/Helvetica.ttc",  # macOS alternative
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",  # Linux alternative
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",                 # Linux regular
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", # Linux regular
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",                 # Linux regular (optional)
+        "arial.ttf",                                                       # Windows regular
+        "/System/Library/Fonts/Arial.ttf",                                 # macOS regular
+        "/System/Library/Fonts/Helvetica.ttc",                             # macOS
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",            # Linux bold (fallback)
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",                        # Linux bold (fallback)
     ]
     
     font_found = False
+    chosen_path = None
     for font_path in font_paths:
         try:
-            font = ImageFont.truetype(font_path, font_size)
+            font = ImageFont.truetype(font_path, base_font_size)
+            chosen_path = font_path
             font_found = True
             break
         except (OSError, IOError):
@@ -822,26 +827,67 @@ def iterative_inpainting(
         except:
             font = None
 
-    # draw the letter "S" in black
-    if font is not None:
-        draw.text((50, 0), "S", font=font, fill=(0, 0, 0))
+    text = "S"
+
+    if font is not None and chosen_path is not None:
+        # Fit the "S" to ~90% of the canvas in both dimensions
+        for scale in [0.9, 0.85, 0.8, 0.75, 0.7, 0.6]:
+            try:
+                candidate = ImageFont.truetype(chosen_path, int(image_size * scale))
+            except (OSError, IOError):
+                continue
+            try:
+                bbox = draw.textbbox((0, 0), text, font=candidate)
+                text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            except Exception:
+                text_w, text_h = draw.textsize(text, font=candidate)
+                bbox = (0, 0, text_w, text_h)
+            if text_w <= image_size * 0.9 and text_h <= image_size * 0.9:
+                font = candidate
+                break
+
+        # Center the "S"
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            x0 = (image_size - text_w) / 2 - bbox[0]
+            y0 = (image_size - text_h) / 2 - bbox[1]
+        except Exception:
+            text_w, text_h = draw.textsize(text, font=font)
+            x0 = (image_size - text_w) / 2
+            y0 = (image_size - text_h) / 2
+
+        draw.text((x0, y0), text, font=font, fill=(0, 0, 0))
+    elif font is not None:
+        # Default bitmap font isn't scalable; center what we have
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            text_w, text_h = bbox[2] - bbox[0], bbox[3] - bbox[1]
+            x0 = (image_size - text_w) / 2 - bbox[0]
+            y0 = (image_size - text_h) / 2 - bbox[1]
+        except Exception:
+            text_w, text_h = draw.textsize(text, font=font)
+            x0 = (image_size - text_w) / 2
+            y0 = (image_size - text_h) / 2
+        draw.text((x0, y0), text, font=font, fill=(0, 0, 0))
     else:
-        # Fallback: draw a simple rectangle if no font is available
-        draw.rectangle([(50, 50), (200, 200)], fill=(0, 0, 0))
+        # Fallback: draw a centered rectangle covering ~80% of the image
+        margin = int(image_size * 0.1)
+        draw.rectangle([(margin, margin), (image_size - margin, image_size - margin)], fill=(0, 0, 0))
 
-    # convert the image to a numpy array and then to tensor
-    img_np = np.array(img)  # Shape: (H, W, 3)
-    img_th = th.from_numpy(img_np).to(dist_util.dev()).float()  # Shape: (H, W, 3)
-    
-    # Convert to (3, H, W) in [0, 1]
-    img_th = img_th.permute(2, 0, 1) / 255.0
+    # Thin the strokes a bit while keeping the same overall size
+    from PIL import ImageFilter
+    gray = img.convert("L")
+    thinned = gray.filter(ImageFilter.MaxFilter(size=3))  # erode black strokes slightly
 
-    # mask_2d == True where we want to INPAINT (the drawn "S")
-    mask_2d = (img_th < 1.0).any(dim=0)
+    # Build mask from thinned glyph (True where we inpaint)
+    mask_np = np.array(thinned)  # H x W, 0..255
+    mask_2d = th.from_numpy(mask_np).to(dist_util.dev())
+    mask_2d = (mask_2d < 255)  # treat only pure-white as background
 
     # Expand to (B, 3, H, W)
     batch_size = x.shape[0]
-    mask = mask_2d.unsqueeze(0).unsqueeze(0).expand(batch_size, 3, -1, -1).float()
+    mask = mask_2d.float().unsqueeze(0).unsqueeze(1).expand(batch_size, 3, image_size, image_size)
 
     def replacement(x0, x1):
         # x0: original conditioning image, x1: generated/denoised image
