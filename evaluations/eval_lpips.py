@@ -3,20 +3,16 @@ PyTorch-based script for evaluating LPIPS perceptual similarity metric.
 
 Function:
     - Computes LPIPS (Learned Perceptual Image Patch Similarity) between generated samples and ground truth images.
-    - Uses the lpips package for feature extraction.
+    - Uses the PIQ LPIPS implementation (same as training in cm/karras_diffusion.py).
 
 Inputs:
     - --samples_npz: Path(s) to .npz files containing generated samples (arr_0) and ground truth pairs (gt).
-    - --lpips_net: LPIPS backbone network (e.g., vgg).
+    - --lpips_net: LPIPS backbone network (alex/vgg/squeeze). Default matches training.
     - Additional options: --batch_size, --out_csv, --tag, etc.
 
 Outputs:
     - Prints LPIPS score to stdout.
     - Optionally writes results to a CSV file (--out_csv).
-
-Usage:
-    # Task-agnostic: pass any "<task>_samples_*.npz" written by scripts/inverse_sample.py
-    python evaluations/eval_lpips.py --samples_npz samples/imagenet64/*_samples_*.npz --batch_size 256 --lpips_net vgg --out_csv metrics/lpips_imagenet64.csv --tag imagenet64_ct
 """
 
 import argparse
@@ -25,7 +21,9 @@ import os
 import time
 import numpy as np
 import torch as th
-import lpips
+import torch.nn.functional as F
+from piq import LPIPS
+import inspect
 
 
 def nhwc_uint8_to_nchw_float_m1p1(x: np.ndarray) -> th.Tensor:
@@ -38,7 +36,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--samples_npz", required=True, help="npz with arr_0 (samples) and gt (ground-truth)")
     parser.add_argument("--batch_size", type=int, default=128)
-    parser.add_argument("--lpips_net", default="vgg", choices=["alex", "vgg", "squeeze"])
+    # Match training default (PIQ LPIPS default backbone is 'alex')
+    parser.add_argument("--lpips_net", default="alex", choices=["alex", "vgg", "squeeze"])
     parser.add_argument("--out_csv", required=True)
     parser.add_argument("--tag", default="", help="optional identifier for CSV (e.g., model/dataset)")
     args = parser.parse_args()
@@ -52,8 +51,34 @@ def main():
     assert x.shape == gt.shape, f"shape mismatch: {x.shape} vs {gt.shape}"
     n = x.shape[0]
 
+    # PIQ expects inputs in [0,1]; training also rescales (x+1)/2 and upsamples to 224 if <256
+    x = (x + 1.0) / 2.0
+    gt = (gt + 1.0) / 2.0
+    if x.shape[-1] < 256:
+        x = F.interpolate(x, size=224, mode="bilinear", align_corners=False)
+        gt = F.interpolate(gt, size=224, mode="bilinear", align_corners=False)
+
     dev = th.device("cuda" if th.cuda.is_available() else "cpu")
-    loss_fn = lpips.LPIPS(net=args.lpips_net).to(dev).eval()
+
+    # Build PIQ LPIPS in a version-robust way (keep CLI/outputs unchanged).
+    def build_piq_lpips(net_name: str, device: th.device):
+        params = set(inspect.signature(LPIPS.__init__).parameters.keys())
+        kwargs = {}
+        if "net_type" in params:
+            kwargs["net_type"] = net_name
+        elif "net" in params:
+            kwargs["net"] = net_name
+        elif "backbone" in params:
+            kwargs["backbone"] = net_name
+        # Only pass kwargs supported by the installed PIQ
+        if "replace_pooling" in params:
+            kwargs["replace_pooling"] = True
+        if "reduction" in params:
+            kwargs["reduction"] = "none"
+        model = LPIPS(**kwargs).to(device).eval()
+        return model
+
+    loss_fn = build_piq_lpips(args.lpips_net, dev)
 
     vals = []
     with th.no_grad():
