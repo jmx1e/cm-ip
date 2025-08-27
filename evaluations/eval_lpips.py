@@ -1,4 +1,7 @@
 """
+Sample usage:
+python evaluations/eval_lpips.py --lpips_net vgg
+
 Aggregate LPIPS across all runs under outputs/samples and write outputs/metrics/lpips.csv.
 
 New behavior:

@@ -1,4 +1,7 @@
 """
+Sample usage:
+python evaluations/eval_fid.py
+
 Aggregate FID across all runs under outputs/samples and write outputs/metrics/fid.csv.
 
 New behavior:
@@ -19,6 +22,7 @@ import glob
 import numpy as np
 import torch as th
 from torch_fidelity.feature_extractor_inceptionv3 import FeatureExtractorInceptionV3
+from scipy import linalg  # added
 
 from cm import logger
 
@@ -26,13 +30,18 @@ def nhwc_uint8_to_nchw_uint8(x: np.ndarray) -> th.Tensor:
     return th.from_numpy(x).permute(0, 3, 1, 2).contiguous()
 
 def calculate_fid_from_stats(mu1, sigma1, mu2, sigma2):
-    # Same numeric as before
+    # Ensure float64 for stability and use SciPy sqrtm
+    mu1 = np.atleast_1d(mu1).astype(np.float64)
+    mu2 = np.atleast_1d(mu2).astype(np.float64)
+    sigma1 = np.atleast_2d(sigma1).astype(np.float64)
+    sigma2 = np.atleast_2d(sigma2).astype(np.float64)
+
     diff = mu1 - mu2
-    covmean = np.real(np.linalg.sqrtm(sigma1.dot(sigma2)))
+    covmean, _ = linalg.sqrtm(sigma1.dot(sigma2), disp=False)
     if not np.isfinite(covmean).all():
         eps = 1e-6
         offset = np.eye(sigma1.shape[0]) * eps
-        covmean = np.linalg.sqrtm((sigma1 + offset).dot(sigma2 + offset))
+        covmean, _ = linalg.sqrtm((sigma1 + offset).dot(sigma2 + offset), disp=False)
     if np.iscomplexobj(covmean):
         covmean = covmean.real
     fid = diff.dot(diff) + np.trace(sigma1 + sigma2 - 2 * covmean)

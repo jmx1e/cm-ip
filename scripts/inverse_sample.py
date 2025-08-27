@@ -1,3 +1,28 @@
+"""
+Sample usage:
+python scripts/inverse_sample.py \
+  --training_mode consistency_distillation \
+  --attention_resolutions 32,16,8 \
+  --class_cond False \
+  --use_scale_shift_norm False \
+  --dropout 0.0 \
+  --image_size 256 \
+  --num_channels 256 \
+  --num_head_channels 64 \
+  --num_res_blocks 2 \
+  --resblock_updown True \
+  --use_fp16 True \
+  --weight_schedule uniform \
+  --data_dir data/lsun_val \
+  --model_path models/cd_bedroom256_lpips.pt \
+  --inverse_task inpainting \
+  --batch_size 8 \
+  --num_samples 32 \
+  --steps 40 \
+  --ts "0,13,26,39" \
+  --seed 123
+"""
+
 import argparse
 import os
 import json
