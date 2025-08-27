@@ -51,7 +51,7 @@ def main():
     # Load the npz file
     print(f"Loading {npz_path}...")
     data = np.load(npz_path)
-    
+    print(f"NPZ keys: {list(data.files)}")
     # Find the samples array (could be 'arr_0', first unnamed array, etc.)
     if 'arr_0' in data:
         samples = data['arr_0']
@@ -111,6 +111,24 @@ def main():
             gt_img.save(gt_filepath)
         
         print(f"Ground truth images saved to: {gt_dir}")
+
+    # Also extract measurements if available
+    if 'meas' in data:
+        meas_samples = data['meas']
+        meas_dir = os.path.join(out_dir, "measurement")
+        os.makedirs(meas_dir, exist_ok=True)
+
+        print(f"Also extracting {min(len(meas_samples), num_images)} measurements...")
+        for i in range(min(len(meas_samples), num_images)):
+            meas_array = meas_samples[i]
+            if meas_array.dtype != np.uint8:
+                meas_array = np.clip(meas_array, 0, 255).astype(np.uint8)
+            meas_img = Image.fromarray(meas_array)
+            meas_filename = f"meas_{i:06d}.png"
+            meas_filepath = os.path.join(meas_dir, meas_filename)
+            meas_img.save(meas_filepath)
+
+        print(f"Measurement images saved to: {meas_dir}")
 
 
 if __name__ == "__main__":

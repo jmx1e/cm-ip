@@ -75,6 +75,7 @@ def main():
     all_images = []
     all_gts = []
     all_labels = []
+    all_meas = []  # new: store measurements
 
     generator = get_generator(args.generator, args.num_samples, args.seed)
 
@@ -104,8 +105,8 @@ def main():
         # Initial noisy latents shaped like the conditioning images.
         x_T = generator.randn_like(batch) * args.sigma_max
 
-        # Run the selected inverse solver (returns final x and possibly composites)
-        sample, _ = solver(
+        # Run the selected inverse solver. Try to get measurement from solver; fall back if missing.
+        out = solver(
             distiller,
             images=batch,
             x=x_T,
@@ -116,14 +117,44 @@ def main():
             steps=args.steps,
             generator=generator,
         )
+        if isinstance(out, (tuple, list)):
+            sample = out[0]
+            meas = out[1] if len(out) > 1 else None
+        else:
+            sample, meas = out, None
+
+        # Fallback measurement if solver didn't return one (best-effort, task-aware).
+        if meas is None:
+            mask_key = None
+            for k in ("mask", "inpaint_mask", "S", "s"):
+                if isinstance(cond, dict) and (k in cond):
+                    mask_key = k
+                    break
+            if args.inverse_task == "inpainting" and mask_key is not None:
+                # Assume cond[mask] in {0,1}; fill with -1 (wiped region)
+                m = cond[mask_key].to(batch)
+                meas = batch * (1 - m) + (-1.0) * m
+            elif args.inverse_task == "colorization":
+                # Grayscale luminance as measurement
+                r, g, b = batch[:, 0:1], batch[:, 1:2], batch[:, 2:3]
+                y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                meas = y.repeat(1, 3, 1, 1)
+            elif args.inverse_task == "superres":
+                # As a safe default, store GT as measurement if unavailable
+                meas = batch
+            else:
+                meas = batch
+            logger.log(f"[warn] solver did not return 'meas'; wrote fallback for {args.inverse_task}")
 
         # Saveable uint8 samples and GT in NHWC.
         sample_u8 = ((sample + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
         gt_u8 = ((batch + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
+        meas_u8 = ((meas + 1) * 127.5).clamp(0, 255).to(th.uint8).permute(0, 2, 3, 1).contiguous()
 
-        # Remove distributed gathering - just use tensors directly
+        # Collect
         all_images.append(sample_u8.cpu().numpy())
         all_gts.append(gt_u8.cpu().numpy())
+        all_meas.append(meas_u8.cpu().numpy())
 
         if args.class_cond and "y" in model_kwargs:
             labels = model_kwargs["y"]
@@ -135,10 +166,11 @@ def main():
     # Stack and slice to requested count.
     arr = np.concatenate(all_images, axis=0)[: args.num_samples]
     gt_arr = np.concatenate(all_gts, axis=0)[: args.num_samples]
+    meas_arr = np.concatenate(all_meas, axis=0)[: args.num_samples]  # new
     if args.class_cond:
         label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
 
-    # Save samples and GT as .npz (decoupled from evaluation).
+    # Save samples, GT, and measurements as .npz (decoupled from evaluation).
     os.makedirs(args.out_dir, exist_ok=True)
     shape_str = "x".join([str(x) for x in arr.shape])
     # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
@@ -146,9 +178,9 @@ def main():
     out_path = args.out_npz or os.path.join(args.out_dir, default_name)
     logger.log(f"saving samples to {out_path}")
     if args.class_cond:
-        np.savez(out_path, arr_0=arr, gt=gt_arr, labels=label_arr)
+        np.savez(out_path, arr_0=arr, gt=gt_arr, meas=meas_arr, labels=label_arr)
     else:
-        np.savez(out_path, arr_0=arr, gt=gt_arr)
+        np.savez(out_path, arr_0=arr, gt=gt_arr, meas=meas_arr)
 
     logger.log(f"{args.inverse_task} complete")
 
