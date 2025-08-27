@@ -33,4 +33,5 @@ data/
 lsun/
 models/
 outputs/samples
+outputs/ref_batches
 tmp/
