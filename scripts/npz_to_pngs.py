@@ -1,14 +1,5 @@
-# # Extract from a specific npz file
-# python scripts/npz_to_pngs.py outputs/samples/bedroom256/inpainting/ct_bedroom256/inpainting_samples_64x256x256x3.npz
-
-# # Extract using glob pattern
-# python scripts/npz_to_pngs.py "outputs/samples/bedroom256/inpainting/ct_bedroom256/*_samples_*.npz"
-
-# # Specify custom output directory and limit images
-# python scripts/npz_to_pngs.py outputs/samples/bedroom256/inpainting/ct_bedroom256/inpainting_samples_64x256x256x3.npz --out_dir my_images --max_images 50
-
-# # Custom prefix for filenames
-# python scripts/npz_to_pngs.py outputs/samples/bedroom256/inpainting/ct_bedroom256/inpainting_samples_64x256x256x3.npz --prefix bedroom_inpaint
+# Example usage:
+# python scripts/npz_to_pngs.py outputs/samples/inpainting/cd_bedroom256_lpips/3/samples_300x256x256x3.npz
 
 import argparse
 import os
