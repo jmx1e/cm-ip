@@ -32,5 +32,5 @@ env/
 data/
 lsun/
 models/
-outputs/
+outputs/samples
 tmp/
