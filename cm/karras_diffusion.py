@@ -833,31 +833,34 @@ def iterative_inpainting(
     img_np = np.array(img)  # Shape: (H, W, 3)
     img_th = th.from_numpy(img_np).to(dist_util.dev()).float()  # Shape: (H, W, 3)
     
-    # Convert to proper format: (3, H, W) and normalize to [0, 1]
-    img_th = img_th.permute(2, 0, 1) / 255.0  # Shape: (3, H, W), values [0, 1]
+    # Convert to (3, H, W) in [0, 1]
+    img_th = img_th.permute(2, 0, 1) / 255.0
 
-    # Create binary mask: areas where the image is NOT white (i.e., where we drew the "S")
-    # White pixels have value 1.0 in all channels, so we check if any channel is < 1.0
-    mask_2d = (img_th < 1.0).any(dim=0)  # Shape: (H, W), True where we want to inpaint
-    
-    # Expand mask to match batch and channel dimensions
-    mask = mask_2d.unsqueeze(0).unsqueeze(0).expand(batch_size, 3, -1, -1).float()  # Shape: (B, 3, H, W)
+    # mask_2d == True where we want to INPAINT (the drawn "S")
+    mask_2d = (img_th < 1.0).any(dim=0)
+
+    # Expand to (B, 3, H, W)
+    batch_size = x.shape[0]
+    mask = mask_2d.unsqueeze(0).unsqueeze(0).expand(batch_size, 3, -1, -1).float()
 
     def replacement(x0, x1):
-        # x0: original image, x1: generated/denoised image
-        # We want to keep x0 in the masked regions and x1 elsewhere
-        x_mix = x0 * mask + x1 * (1 - mask)
-        return x_mix
+        # x0: original conditioning image, x1: generated/denoised image
+        # Use original OUTSIDE the mask and generated INSIDE the mask.
+        # (mask == 1) means "hole to fill".
+        return x0 * (1.0 - mask) + x1 * mask
 
     t_max_rho = t_max ** (1 / rho)
     t_min_rho = t_min ** (1 / rho)
     s_in = x.new_ones([x.shape[0]])
+
+    # Prepare conditioning: keep GT outside the hole, set the hole to -1
     images = replacement(images, -th.ones_like(images))
 
     for i in range(len(ts) - 1):
         t = (t_max_rho + ts[i] / (steps - 1) * (t_min_rho - t_max_rho)) ** rho
         x0 = distiller(x, t * s_in)
         x0 = th.clamp(x0, -1.0, 1.0)
+        # Composite: keep GT outside the hole, insert generated inside the hole
         x0 = replacement(images, x0)
         next_t = (t_max_rho + ts[i + 1] / (steps - 1) * (t_min_rho - t_max_rho)) ** rho
         next_t = np.clip(next_t, t_min, t_max)
