@@ -1,3 +1,13 @@
+# example usage
+
+# python evaluations/build_ref_batch.py \
+#   --data_dir data/lsun_val \
+#   --image_size 256 \
+#   --class_cond False \
+#   --batch_size 64 \
+#   --num_samples 300 \
+#   --out outputs/ref_batches/bedroom256_val.npz
+
 import argparse
 import os
 import numpy as np
