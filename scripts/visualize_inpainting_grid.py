@@ -111,7 +111,7 @@ def pick_first(entry_list):
     return entry_list[0] if entry_list else None
 
 def draw_title_and_headers(canvas, draw, W, H, cols, col_w, col_h, gaps_x, top_title, headers):
-    # Simple font selection
+    # Fonts
     try:
         font_title = ImageFont.truetype("DejaVuSans.ttf", size=22)
         font_hdr = ImageFont.truetype("DejaVuSans.ttf", size=16)
@@ -119,30 +119,28 @@ def draw_title_and_headers(canvas, draw, W, H, cols, col_w, col_h, gaps_x, top_t
         font_title = ImageFont.load_default()
         font_hdr = ImageFont.load_default()
 
-    # Title centered
+    # Title centered at the top
     title_w, title_h = draw.textsize(top_title, font=font_title)
     draw.text(((W - title_w) // 2, 6), top_title, fill=(0, 0, 0), font=font_title)
 
-    # Column headers (vertical orientation)
-    # Place above each column, rotated 90 degrees
+    # Column headers (horizontal, transparent background not needed here)
+    y_base = 6 + title_h + 8  # below title
     x = gaps_x[0]
-    y_base = 6 + title_h + 8  # under title
     for j in range(cols):
         text = headers[j]
-        txt_img = Image.new("RGBA", (400, 50), (255, 255, 255, 0))
-        d2 = ImageDraw.Draw(txt_img)
-        d2.text((0, 0), text, fill=(0, 0, 0), font=font_hdr)
-        rot = txt_img.rotate(90, expand=1)
-        rx, ry = rot.size
-        # center over the column
+        text_w, text_h = draw.textsize(text, font=font_hdr)
+
+        # center header over its column
         col_left = x
         col_center = col_left + col_w // 2
-        canvas.paste(rot, (col_center - rx // 2, y_base), rot)
+        draw.text((col_center - text_w // 2, y_base), text, fill=(0, 0, 0), font=font_hdr)
+
         # advance x by col_w + gap
         if j < cols - 1:
             x += col_w + gaps_x[j + 1]
+
     # return top offset (title+headers area)
-    return y_base + 50 + 6
+    return y_base + text_h + 10
 
 def main():
     ap = argparse.ArgumentParser()
