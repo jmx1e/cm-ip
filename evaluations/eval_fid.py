@@ -36,6 +36,13 @@ def nhwc_uint8_to_nchw_float_m1p1(x: np.ndarray) -> th.Tensor:
     return t
 
 
+def nhwc_uint8_to_nchw_uint8(x_np):
+    t = th.from_numpy(x_np)
+    if t.dtype != th.uint8:
+        t = t.clamp(0, 255).to(th.uint8)
+    return t.permute(0, 3, 1, 2).contiguous()
+
+
 def calculate_fid_from_stats(mu1, sigma1, mu2, sigma2, eps=1e-6):
     """Calculate FID between two sets of statistics."""
     mu1, mu2 = np.atleast_1d(mu1), np.atleast_1d(mu2)
@@ -84,7 +91,7 @@ def main():
     extractor = FeatureExtractorInceptionV3(
         name='inception-v3-compat',
         features_list=['2048'],
-        feature_extractor_weights_path=None  # Uses standard ImageNet weights
+        feature_extractor_weights_path=None
     ).to(device).eval()
     
     # Extract features from samples
@@ -92,11 +99,17 @@ def main():
     with th.no_grad():
         for i in range(0, n, args.batch_size):
             batch = samples[i : i + args.batch_size]
-            # Convert from NHWC uint8 [0,255] to NCHW float [0,1] for torch-fidelity
-            batch_tensor = th.from_numpy(batch).permute(0, 3, 1, 2).float() / 255.0
-            batch_tensor = batch_tensor.to(device)
-            
-            features = extractor(batch_tensor)['2048']
+            # Convert from NHWC uint8 [0,255] to NCHW uint8 [0,255] for torch-fidelity
+            batch_tensor = nhwc_uint8_to_nchw_uint8(batch).to(device)
+
+            features_out = extractor(batch_tensor)
+            if isinstance(features_out, dict):
+                features = features_out['2048']
+            elif isinstance(features_out, (tuple, list)):
+                features = features_out[0]
+            else:
+                features = features_out
+
             features_list.append(features.cpu().numpy())
     
     # Compute statistics for samples
