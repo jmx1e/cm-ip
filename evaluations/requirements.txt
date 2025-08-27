@@ -6,5 +6,12 @@
 # scipy
 # tqdm
 
-lpips
+# we use piq instead
+# lpips
+
+# for FID
 torch-fidelity
+
+# for plotting
+matplotlib
+seaborn
