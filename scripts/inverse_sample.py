@@ -71,13 +71,27 @@ def main():
     else:
         ts = tuple(range(args.steps))
 
-    logger.log(f"sampling ({args.inverse_task})...")
-    all_images = []
-    all_gts = []
-    all_labels = []
-    all_meas = []  # new: store measurements
+    # Compute NFE and normalized output directory structure:
+    # - consistency models: NFE = len(ts) - 1
+    # - edm: NFE = args.steps
+    if "consistency" in args.training_mode:
+        nfe = max(len(ts) - 1, 0)
+    else:
+        nfe = int(args.steps)
 
+    # Model name from checkpoint filename (e.g., cd_bedroom256_lpips.pt -> cd_bedroom256_lpips)
+    model_name = os.path.splitext(os.path.basename(args.model_path))[0]
+
+    # New standardized output directory (ignores args.out_dir)
+    std_out_dir = os.path.join("outputs", "samples", args.inverse_task, model_name, str(nfe))
+    os.makedirs(std_out_dir, exist_ok=True)
+    logger.log(f"standardized samples dir: {std_out_dir}")
+
+    # RNG for sampling
     generator = get_generator(args.generator, args.num_samples, args.seed)
+
+    # Buffers
+    all_images, all_gts, all_meas, all_labels = [], [], [], []
 
     created = 0
     while created < args.num_samples:
@@ -166,16 +180,14 @@ def main():
     # Stack and slice to requested count.
     arr = np.concatenate(all_images, axis=0)[: args.num_samples]
     gt_arr = np.concatenate(all_gts, axis=0)[: args.num_samples]
-    meas_arr = np.concatenate(all_meas, axis=0)[: args.num_samples]  # new
+    meas_arr = np.concatenate(all_meas, axis=0)[: args.num_samples]
     if args.class_cond:
         label_arr = np.concatenate(all_labels, axis=0)[: args.num_samples]
 
     # Save samples, GT, and measurements as .npz (decoupled from evaluation).
-    os.makedirs(args.out_dir, exist_ok=True)
+    # Filename is normalized to: "samples_<NxHxWxC>.npz"
     shape_str = "x".join([str(x) for x in arr.shape])
-    # Task-aware default filename: "{task}_samples_<NxHxWxC>.npz"
-    default_name = f"{args.inverse_task}_samples_{shape_str}.npz"
-    out_path = args.out_npz or os.path.join(args.out_dir, default_name)
+    out_path = os.path.join(std_out_dir, f"samples_{shape_str}.npz")
     logger.log(f"saving samples to {out_path}")
     if args.class_cond:
         np.savez(out_path, arr_0=arr, gt=gt_arr, meas=meas_arr, labels=label_arr)
